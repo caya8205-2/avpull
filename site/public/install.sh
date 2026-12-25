@@ -43,29 +43,97 @@ detect_platform() {
   esac
 }
 
-# ── Determine binary names for GitHub Release assets ──────
+# ── Determine binary names for release assets ─────────────
 get_binary_names() {
   AVPULL_BIN="avpull-${PLATFORM}"
   FFMPEG_RELEASE_BIN="ffmpeg-${PLATFORM}"
   YTDLP_RELEASE_BIN="yt-dlp-${PLATFORM}"
   INNERTUBE_RELEASE_BIN="innertube-${PLATFORM}"
+
+  if [ "$PLATFORM" = "macos" ]; then
+    YTDLP_UPSTREAM_BIN="yt-dlp_macos"
+    if [ "$ARCH" = "arm64" ]; then
+      FFMPEG_UPSTREAM_BIN="ffmpeg-darwin-arm64"
+      INNERTUBE_UPSTREAM_ARCHIVE="innertube-macos-aarch64.tar.gz"
+    else
+      FFMPEG_UPSTREAM_BIN="ffmpeg-darwin-x64"
+      INNERTUBE_UPSTREAM_ARCHIVE="innertube-macos-x86_64.tar.gz"
+    fi
+  else
+    if [ "$ARCH" = "arm64" ]; then
+      FFMPEG_UPSTREAM_BIN="ffmpeg-linux-arm64"
+      YTDLP_UPSTREAM_BIN="yt-dlp_linux_aarch64"
+      INNERTUBE_UPSTREAM_ARCHIVE="innertube-linux-aarch64.tar.gz"
+    else
+      FFMPEG_UPSTREAM_BIN="ffmpeg-linux-x64"
+      YTDLP_UPSTREAM_BIN="yt-dlp_linux"
+      INNERTUBE_UPSTREAM_ARCHIVE="innertube-linux-x86_64.tar.gz"
+    fi
+  fi
 }
 
 # ── Download helper ───────────────────────────────────────
 dl() {
-  local url="$1" dest="$2" name
-  name="$(basename "$url")"
+  local url="$1" dest="$2" label="${3:-}" name
+  name="${label:-$(basename "$url")}"
   echo -n "  Downloading ${name} ..."
   if command -v curl &>/dev/null; then
-    curl -fsSL -o "$dest" "$url"
+    curl -fsSL -H "User-Agent: avpull-installer" -o "$dest" "$url" || return 1
   elif command -v wget &>/dev/null; then
-    wget -qO "$dest" "$url"
+    wget -qO "$dest" --header="User-Agent: avpull-installer" "$url" || return 1
   else
     err "Neither curl nor wget found. Cannot download."
     exit 1
   fi
   echo ""
   checkmark "Downloaded ${name}"
+}
+
+download_ffmpeg() {
+  local dest="$1" fallback_url="$2"
+  local upstream_url="https://github.com/eugeneware/ffmpeg-static/releases/latest/download/${FFMPEG_UPSTREAM_BIN}"
+  if ! dl "$upstream_url" "$dest" "ffmpeg (latest)"; then
+    echo ""
+    warn "Failed to download latest ffmpeg, falling back to avpull release..."
+    dl "$fallback_url" "$dest" "ffmpeg (fallback)"
+  fi
+  chmod +x "$dest"
+}
+
+download_ytdlp() {
+  local dest="$1" fallback_url="$2"
+  local upstream_url="https://github.com/yt-dlp/yt-dlp/releases/latest/download/${YTDLP_UPSTREAM_BIN}"
+  if ! dl "$upstream_url" "$dest" "yt-dlp (latest)"; then
+    echo ""
+    warn "Failed to download latest yt-dlp, falling back to avpull release..."
+    dl "$fallback_url" "$dest" "yt-dlp (fallback)"
+  fi
+  chmod +x "$dest"
+}
+
+download_innertube() {
+  local dest="$1" fallback_url="$2"
+  local upstream_url="https://github.com/caya8205-2/innertube-rs/releases/latest/download/${INNERTUBE_UPSTREAM_ARCHIVE}"
+  local tmp_dir archive_path extracted_bin
+  tmp_dir="$(mktemp -d)"
+  archive_path="${tmp_dir}/${INNERTUBE_UPSTREAM_ARCHIVE}"
+
+  if dl "$upstream_url" "$archive_path" "innertube-rs (latest)" && tar -xzf "$archive_path" -C "$tmp_dir"; then
+    extracted_bin="$(find "$tmp_dir" -type f -name 'innertube' | head -n 1 || true)"
+    if [ -n "$extracted_bin" ]; then
+      cp "$extracted_bin" "$dest"
+      chmod +x "$dest"
+      checkmark "Installed innertube"
+      rm -rf "$tmp_dir"
+      return 0
+    fi
+  fi
+
+  rm -rf "$tmp_dir"
+  echo ""
+  warn "Failed to download latest innertube-rs, falling back to avpull release..."
+  dl "$fallback_url" "$dest" "innertube (fallback)"
+  chmod +x "$dest"
 }
 
 # ── Add to PATH via shell rc ─────────────────────────────
@@ -207,14 +275,11 @@ main() {
     dl "${base_url}/${AVPULL_BIN}" "${INSTALL_DIR}/avpull"
     chmod +x "${INSTALL_DIR}/avpull"
 
-    dl "${base_url}/${FFMPEG_RELEASE_BIN}" "${INSTALL_DIR}/ffmpeg"
-    chmod +x "${INSTALL_DIR}/ffmpeg"
+    download_ffmpeg "${INSTALL_DIR}/ffmpeg" "${base_url}/${FFMPEG_RELEASE_BIN}"
 
-    dl "${base_url}/${YTDLP_RELEASE_BIN}" "${INSTALL_DIR}/yt-dlp"
-    chmod +x "${INSTALL_DIR}/yt-dlp"
+    download_ytdlp "${INSTALL_DIR}/yt-dlp" "${base_url}/${YTDLP_RELEASE_BIN}"
 
-    dl "${base_url}/${INNERTUBE_RELEASE_BIN}" "${INSTALL_DIR}/innertube"
-    chmod +x "${INSTALL_DIR}/innertube"
+    download_innertube "${INSTALL_DIR}/innertube" "${base_url}/${INNERTUBE_RELEASE_BIN}"
   fi
 
   add_to_path

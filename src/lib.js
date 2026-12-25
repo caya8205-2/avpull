@@ -179,14 +179,22 @@ export function extractPlaylistId(url) {
   return match ? match[1] : null;
 }
 
+export function isFirefoxBrowser(browser) {
+  return /^firefox(?:$|:)/i.test(String(browser || '').trim());
+}
+
 // ── Stream Fetch via innertube-rs ───────────────────────
-export async function fetchStream(_client, videoId, { formatKind, quality, cookies }) {
+export async function fetchStream(_client, videoId, { formatKind, quality, cookies, cookiesBrowser }) {
   const bin = await resolveInnertube();
   return new Promise((resolve, reject) => {
     const fmtArg = formatKind === 'audio' ? 'mp3' : 'mp4';
     const args = ['stream', videoId, '-f', fmtArg];
     if (quality) args.push('-q', quality);
-    if (cookies) args.push('--cookies', cookies);
+    if (cookies) {
+      args.push('--cookies', cookies);
+    } else if (cookiesBrowser && isFirefoxBrowser(cookiesBrowser)) {
+      args.push('--cookies-from-browser', cookiesBrowser);
+    }
 
     const proc = spawn(bin, args, { stdio: ['ignore', 'pipe', 'pipe'] });
     let stdout = '';
@@ -313,7 +321,7 @@ function buildAudioArgs({ sourceMime, targetExt, quality, input }) {
 /**
  * Fetch and convert an audio format to a target file via innertube download + ffmpeg.
  */
-export async function convertAudioToFile({ videoId, format, destNoExt, targetExt, quality, cookies, onProgress }) {
+export async function convertAudioToFile({ videoId, format, destNoExt, targetExt, quality, cookies, cookiesBrowser, onProgress }) {
   const outPath = `${destNoExt}.${targetExt}`;
   fs.mkdirSync(path.dirname(outPath), { recursive: true });
 
@@ -324,7 +332,11 @@ export async function convertAudioToFile({ videoId, format, destNoExt, targetExt
   try {
     const args = ['download', videoId, '-f', targetExt, '--output-audio', tmpPath];
     if (quality) args.push('-q', quality);
-    if (cookies) args.push('--cookies', cookies);
+    if (cookies) {
+      args.push('--cookies', cookies);
+    } else if (cookiesBrowser && isFirefoxBrowser(cookiesBrowser)) {
+      args.push('--cookies-from-browser', cookiesBrowser);
+    }
 
     const proc = spawn(bin, args, { stdio: ['ignore', 'pipe', 'pipe'] });
     let stdout = '';
@@ -373,7 +385,7 @@ export async function convertAudioToFile({ videoId, format, destNoExt, targetExt
 /**
  * Fetch video and audio streams via innertube download and mux them with ffmpeg.
  */
-export async function muxVideoToFile({ videoId, video, audio, destNoExt, targetExt, quality, cookies, onProgress }) {
+export async function muxVideoToFile({ videoId, video, audio, destNoExt, targetExt, quality, cookies, cookiesBrowser, onProgress }) {
   const outPath = `${destNoExt}.${targetExt}`;
   fs.mkdirSync(path.dirname(outPath), { recursive: true });
 
@@ -385,7 +397,11 @@ export async function muxVideoToFile({ videoId, video, audio, destNoExt, targetE
   try {
     const args = ['download', videoId, '-f', targetExt, '--output-audio', tmpAudio, '--output-video', tmpVideo];
     if (quality) args.push('-q', quality);
-    if (cookies) args.push('--cookies', cookies);
+    if (cookies) {
+      args.push('--cookies', cookies);
+    } else if (cookiesBrowser && isFirefoxBrowser(cookiesBrowser)) {
+      args.push('--cookies-from-browser', cookiesBrowser);
+    }
 
     const proc = spawn(bin, args, { stdio: ['ignore', 'pipe', 'pipe'] });
     let stdout = '';

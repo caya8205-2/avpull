@@ -1,9 +1,11 @@
-param(
+﻿param(
   [switch]$Uninstall,
   [string]$Version = "latest",
   [string]$RepoOwner = "caya8205-2",
   [string]$RepoName = "avpull"
 )
+
+[Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
 
 $AppDir = "$env:LOCALAPPDATA\avpull"
 $BinPath = Join-Path $AppDir 'avpull.exe'
@@ -34,13 +36,66 @@ function RemoveFromPath {
   }
 }
 
-function Dl($url, $out) {
-  $name = Split-Path $url -Leaf
+function Dl($url, $out, [string]$Label) {
+  $name = if ($Label) { $Label } else { Split-Path $url -Leaf }
   Write-Host "  Downloading $name ..." -NoNewline
   $wc = New-Object System.Net.WebClient
-  $wc.DownloadFile($url, $out)
+  try {
+    $wc.Headers.Add("User-Agent", "avpull-installer")
+    $wc.DownloadFile($url, $out)
+  } finally {
+    $wc.Dispose()
+  }
   Write-Host " " -NoNewline
   Checkmark "Downloaded $name"
+}
+
+function DownloadFfmpeg($outPath, $fallbackUrl) {
+  $upstreamUrl = "https://github.com/eugeneware/ffmpeg-static/releases/latest/download/ffmpeg-win32-x64"
+  try {
+    Dl $upstreamUrl $outPath "ffmpeg (latest)"
+  } catch {
+    Write-Host ""
+    Write-Host "  WARNING: Failed to download latest ffmpeg ($($_.Exception.Message)), falling back to avpull release..." -ForegroundColor Yellow
+    Dl $fallbackUrl $outPath "ffmpeg.exe (fallback)"
+  }
+}
+
+function DownloadYtDlp($outPath, $fallbackUrl) {
+  $upstreamUrl = "https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp.exe"
+  try {
+    Dl $upstreamUrl $outPath "yt-dlp (latest)"
+  } catch {
+    Write-Host ""
+    Write-Host "  WARNING: Failed to download latest yt-dlp ($($_.Exception.Message)), falling back to avpull release..." -ForegroundColor Yellow
+    Dl $fallbackUrl $outPath "yt-dlp.exe (fallback)"
+  }
+}
+
+function DownloadInnertube($outPath, $fallbackUrl) {
+  $upstreamUrl = "https://github.com/caya8205-2/innertube-rs/releases/latest/download/innertube-windows-x86_64.zip"
+  $tmpRoot = Join-Path $env:TEMP ("avpull-innertube-" + [guid]::NewGuid().ToString("N"))
+  $tmpZip = Join-Path $tmpRoot "innertube-windows-x86_64.zip"
+  $extractDir = Join-Path $tmpRoot "extracted"
+  try {
+    New-Item -ItemType Directory -Path $extractDir -Force | Out-Null
+    Dl $upstreamUrl $tmpZip "innertube-rs (latest)"
+    Expand-Archive -Path $tmpZip -DestinationPath $extractDir -Force
+    $extractedBin = Get-ChildItem -Path $extractDir -Filter "innertube.exe" -Recurse | Select-Object -First 1
+    if (-not $extractedBin) {
+      throw "innertube.exe not found inside downloaded archive"
+    }
+    Copy-Item -LiteralPath $extractedBin.FullName -Destination $outPath -Force
+    Checkmark "Installed innertube.exe"
+  } catch {
+    Write-Host ""
+    Write-Host "  WARNING: Failed to download latest innertube-rs ($($_.Exception.Message)), falling back to avpull release..." -ForegroundColor Yellow
+    Dl $fallbackUrl $outPath "innertube.exe (fallback)"
+  } finally {
+    if (Test-Path $tmpRoot) {
+      Remove-Item $tmpRoot -Recurse -Force -ErrorAction SilentlyContinue
+    }
+  }
 }
 
 function DoUninstall {
@@ -111,9 +166,9 @@ if ($localExe -and (Test-Path $localExe)) {
     
     Checkmark "Found release $($release.tag_name)"
     Dl "$baseUrl/avpull.exe" $BinPath
-    Dl "$baseUrl/ffmpeg.exe" $FfmpegPath
-    Dl "$baseUrl/yt-dlp.exe" $YtdlpPath
-    Dl "$baseUrl/innertube.exe" $InnertubePath
+    DownloadFfmpeg $FfmpegPath "$baseUrl/ffmpeg.exe"
+    DownloadYtDlp $YtdlpPath "$baseUrl/yt-dlp.exe"
+    DownloadInnertube $InnertubePath "$baseUrl/innertube.exe"
   } catch {
     Write-Host ""
     Write-Host "ERROR: Failed to fetch release from GitHub." -ForegroundColor Red

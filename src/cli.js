@@ -21,7 +21,7 @@ import { getMediaInfo, downloadWithYtDlp, detectDefaultBrowser } from './ytdlp.j
 import https from 'node:https';
 import { log, c, askLine, spinner } from './ui.js';
 
-const CURRENT_VERSION = '0.9.5';
+const CURRENT_VERSION = '0.10.0';
 const CONFIG_DIR = path.join(os.homedir(), '.avpull');
 const CONFIG_FILE = path.join(CONFIG_DIR, 'config.json');
 
@@ -36,7 +36,11 @@ function loadConfig() {
 function saveConfig(key, value) {
   fs.mkdirSync(CONFIG_DIR, { recursive: true });
   const cfg = loadConfig();
-  cfg[key] = value;
+  if (value === undefined || value === null) {
+    delete cfg[key];
+  } else {
+    cfg[key] = value;
+  }
   fs.writeFileSync(CONFIG_FILE, JSON.stringify(cfg, null, 2));
 }
 
@@ -170,7 +174,8 @@ async function processOneYouTube(client, rawUrl, opts, format, index, total) {
       const result = await fetchStream(client, id, {
         formatKind: isVideo ? 'video' : 'audio',
         quality: opts.quality,
-        cookies: opts.cookies
+        cookies: opts.cookies,
+        cookiesBrowser: opts.cookiesBrowser
       });
 
       const title = result.info.basic_info?.title || id;
@@ -199,6 +204,7 @@ async function processOneYouTube(client, rawUrl, opts, format, index, total) {
           targetExt: format,
           quality: opts.quality,
           cookies: opts.cookies,
+          cookiesBrowser: opts.cookiesBrowser,
           onProgress: makeProgressHandler(spin, label)
         });
       } else {
@@ -209,6 +215,7 @@ async function processOneYouTube(client, rawUrl, opts, format, index, total) {
           targetExt: format,
           quality: opts.quality || 192,
           cookies: opts.cookies,
+          cookiesBrowser: opts.cookiesBrowser,
           onProgress: makeProgressHandler(spin, label)
         });
       }
@@ -318,7 +325,10 @@ Examples:
   avpull "https://youtu.be/VIDEO_ID" -f mp4 -q 1080 -o ./videos
   avpull "https://x.com/user/status/123" -f mp4
   avpull "https://www.tiktok.com/@user/video/123" -f mp3
-  avpull "https://www.instagram.com/reel/ABC/" --cookies-from-browser chrome
+  avpull "https://www.instagram.com/reel/ABC/" --cookies-from-browser firefox
+  avpull --save-cookies-from-browser firefox
+  avpull "https://youtu.be/VIDEO_ID" --cookies ./cookies.txt
+  avpull --save-cookies ./cookies.txt
   avpull -b urls.txt -f wav
   avpull "https://youtu.be/VIDEO_ID" -n "my song"
   avpull -s ~/Music/avpull
@@ -419,9 +429,10 @@ Examples:
     .option('-n, --name <name>', 'custom filename (no extension, only works with 1 URL)')
     .option('-q, --quality <n>', 'audio: bitrate kbps (128, 192, 256, 320, etc). video: resolution (240, 360, 480, 720, 1080) or best')
     .option('-b, --batch <file>', 'read URLs from a text file (one URL per line)')
-    .option('--cookies-from-browser [browser]', 'use cookies from browser (auto-detects chrome, brave, edge, firefox if omitted)')
-    .option('--save-cookies-from-browser <browser>', 'set and save default browser for cookies')
-    .option('--cookies <file>', 'path to cookies.txt file (Netscape format)')
+    .option('--cookies-from-browser [browser]', 'use browser cookies for this download only (firefox, brave, chrome, edge, opera, operagx, vivaldi, chromium, safari, whale; auto-detects if omitted)')
+    .option('--save-cookies-from-browser <browser>', 'save default browser for cookies so future downloads use it automatically (no need to pass --cookies-from-browser each time)')
+    .option('--cookies <path_to_file>', 'use a Netscape cookies.txt file for this download only')
+    .option('--save-cookies <path_to_file>', 'save default cookies.txt file path so future downloads use it automatically (no need to pass --cookies each time)')
     .action(async (urls, opts) => {
       // (action body unchanged, we just need to add the argv patch before parse)
 
@@ -439,18 +450,36 @@ Examples:
 
       if (opts.saveCookiesFromBrowser) {
         saveConfig('cookiesBrowser', opts.saveCookiesFromBrowser);
+        saveConfig('cookies', null);
         log('OK', c.green, `Default browser for cookies set to: ${opts.saveCookiesFromBrowser}`);
         if (!urls.length && !opts.batch) return;
       }
 
-      const cfg = loadConfig();
-      if (!opts.cookiesBrowser && cfg.cookiesBrowser) opts.cookiesBrowser = cfg.cookiesBrowser;
-      if (opts.cookiesFromBrowser === true || (!opts.cookiesBrowser && !opts.cookies && opts.cookiesFromBrowser === undefined)) {
-        opts.cookiesBrowser = opts.cookiesBrowser || detectDefaultBrowser();
-      } else if (typeof opts.cookiesFromBrowser === 'string') {
-        opts.cookiesBrowser = opts.cookiesFromBrowser;
+      if (opts.saveCookies) {
+        const resolved = path.resolve(opts.saveCookies);
+        saveConfig('cookies', resolved);
+        saveConfig('cookiesBrowser', null);
+        log('OK', c.green, `Default cookies file set to: ${resolved}`);
+        if (!fs.existsSync(resolved)) {
+          log('WARN', c.yellow, `Cookies file does not exist yet: ${resolved}`);
+        }
+        if (!urls.length && !opts.batch) return;
       }
-      if (!opts.cookies && cfg.cookies) opts.cookies = cfg.cookies;
+
+      const cfg = loadConfig();
+      if (opts.cookies) {
+        opts.cookies = path.resolve(opts.cookies);
+      } else if (cfg.cookies && !opts.cookiesFromBrowser) {
+        opts.cookies = cfg.cookies;
+      }
+
+      if (typeof opts.cookiesFromBrowser === 'string') {
+        opts.cookiesBrowser = opts.cookiesFromBrowser;
+      } else if (opts.cookiesFromBrowser === true) {
+        opts.cookiesBrowser = cfg.cookiesBrowser || detectDefaultBrowser();
+      } else if (!opts.cookies) {
+        opts.cookiesBrowser = cfg.cookiesBrowser || detectDefaultBrowser();
+      }
 
       opts.output = opts.output ? path.resolve(opts.output) : getDefaultOutput();
       const format = String(opts.format).toLowerCase();

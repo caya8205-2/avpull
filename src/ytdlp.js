@@ -2,11 +2,31 @@ import { spawn } from 'node:child_process';
 import { createRequire } from 'node:module';
 import fs from 'node:fs';
 import path from 'node:path';
-import { resolveFfmpeg, isVideoFormat, isAudioFormat, safeFilename, formatBytes } from './lib.js';
+import { resolveFfmpeg, isFirefoxBrowser, isVideoFormat, isAudioFormat, safeFilename, formatBytes } from './lib.js';
 import { isYouTubeUrl } from './platform.js';
 import { log, c } from './ui.js';
 
+export { isFirefoxBrowser };
+
+export const SUPPORTED_COOKIE_BROWSERS = [
+  'firefox',
+  'brave',
+  'chrome',
+  'edge',
+  'opera',
+  'operagx',
+  'vivaldi',
+  'chromium',
+  'safari',
+  'whale',
+];
+
 let _ytdlpCached = null;
+const _failedCookieBrowsers = new Set();
+
+export function isBrowserCookieError(message) {
+  return /cookie|database|dpapi|decrypt|keyring|keychain|secretstorage|kwallet/i.test(message || '');
+}
 
 /** Resolve yt-dlp binary path: youtube-dl-exec → exe dir → PATH */
 export async function resolveYtDlp() {
@@ -74,11 +94,43 @@ function runYtDlp(args, { onStderr } = {}) {
       if (code === 0) {
         resolve({ stdout, stderr });
       } else {
-        const msg = stderr.trim().split('\n').pop() || `yt-dlp exited with code ${code}`;
-        reject(new Error(msg));
+        const msg = stderr.trim().split('\n')
+          .filter((l) => l.startsWith('ERROR:'))
+          .pop() || stderr.trim().split('\n').pop() || `yt-dlp exited with code ${code}`;
+        const err = new Error(msg);
+        err.stderr = stderr;
+        reject(err);
       }
     });
   });
+}
+
+function getOperaGxProfileDir() {
+  const platform = process.platform;
+  if (platform === 'win32') {
+    return path.join(process.env.APPDATA || '', 'Opera Software', 'Opera GX Stable');
+  }
+  if (platform === 'darwin') {
+    return path.join(process.env.HOME || '', 'Library', 'Application Support', 'com.operasoftware.OperaGX');
+  }
+  return path.join(process.env.HOME || '', '.config', 'opera-gx');
+}
+
+/** Normalize browser names for yt-dlp (e.g. operagx -> opera:<Opera GX profile path>). */
+export function resolveCookiesBrowserArg(browser) {
+  const trimmed = String(browser || '').trim();
+  if (!trimmed) return null;
+
+  const gxMatch = trimmed.match(/^opera[-_]?gx(?::(.*))?$/i);
+  if (gxMatch) {
+    const profileSuffix = gxMatch[1]?.trim();
+    if (profileSuffix) return `opera:${profileSuffix}`;
+    const gxDir = getOperaGxProfileDir();
+    if (gxDir && fs.existsSync(gxDir)) return `opera:${gxDir}`;
+    return 'opera';
+  }
+
+  return trimmed;
 }
 
 export function detectDefaultBrowser() {
@@ -86,22 +138,47 @@ export function detectDefaultBrowser() {
   if (platform === 'win32') {
     const localAppData = process.env.LOCALAPPDATA || '';
     const appData = process.env.APPDATA || '';
+    if (fs.existsSync(path.join(appData, 'Mozilla', 'Firefox', 'Profiles'))) return 'firefox';
     if (fs.existsSync(path.join(localAppData, 'BraveSoftware', 'Brave-Browser', 'User Data'))) return 'brave';
     if (fs.existsSync(path.join(localAppData, 'Google', 'Chrome', 'User Data'))) return 'chrome';
     if (fs.existsSync(path.join(localAppData, 'Microsoft', 'Edge', 'User Data'))) return 'edge';
-    if (fs.existsSync(path.join(appData, 'Mozilla', 'Firefox', 'Profiles'))) return 'firefox';
+    if (fs.existsSync(path.join(appData, 'Opera Software', 'Opera GX Stable'))) return 'operagx';
+    if (fs.existsSync(path.join(appData, 'Opera Software', 'Opera Stable'))) return 'opera';
+    if (fs.existsSync(path.join(localAppData, 'Vivaldi', 'User Data'))) return 'vivaldi';
+    if (fs.existsSync(path.join(localAppData, 'Chromium', 'User Data'))) return 'chromium';
+    if (fs.existsSync(path.join(localAppData, 'Naver', 'Naver Whale', 'User Data'))) return 'whale';
   } else if (platform === 'darwin') {
     const home = process.env.HOME || '';
+    if (fs.existsSync(path.join(home, 'Library/Application Support/Firefox/Profiles'))) return 'firefox';
+    if (
+      fs.existsSync(path.join(home, 'Library/Cookies/Cookies.binarycookies')) ||
+      fs.existsSync(path.join(home, 'Library/Containers/com.apple.Safari/Data/Library/Cookies/Cookies.binarycookies'))
+    ) return 'safari';
     if (fs.existsSync(path.join(home, 'Library/Application Support/BraveSoftware/Brave-Browser'))) return 'brave';
     if (fs.existsSync(path.join(home, 'Library/Application Support/Google/Chrome'))) return 'chrome';
     if (fs.existsSync(path.join(home, 'Library/Application Support/Microsoft Edge'))) return 'edge';
-    if (fs.existsSync(path.join(home, 'Library/Application Support/Firefox/Profiles'))) return 'firefox';
+    if (fs.existsSync(path.join(home, 'Library/Application Support/com.operasoftware.OperaGX'))) return 'operagx';
+    if (fs.existsSync(path.join(home, 'Library/Application Support/com.operasoftware.Opera'))) return 'opera';
+    if (fs.existsSync(path.join(home, 'Library/Application Support/Vivaldi'))) return 'vivaldi';
+    if (fs.existsSync(path.join(home, 'Library/Application Support/Chromium'))) return 'chromium';
+    if (fs.existsSync(path.join(home, 'Library/Application Support/Naver/Whale'))) return 'whale';
   } else {
     const home = process.env.HOME || '';
-    if (fs.existsSync(path.join(home, '.config/BraveSoftware'))) return 'brave';
+    if (
+      fs.existsSync(path.join(home, '.mozilla/firefox')) ||
+      fs.existsSync(path.join(home, 'snap/firefox/common/.mozilla/firefox')) ||
+      fs.existsSync(path.join(home, '.var/app/org.mozilla.firefox/.mozilla/firefox'))
+    ) return 'firefox';
+    if (
+      fs.existsSync(path.join(home, '.config/BraveSoftware/Brave-Browser')) ||
+      fs.existsSync(path.join(home, '.config/BraveSoftware'))
+    ) return 'brave';
     if (fs.existsSync(path.join(home, '.config/google-chrome'))) return 'chrome';
+    if (fs.existsSync(path.join(home, '.config/chromium'))) return 'chromium';
     if (fs.existsSync(path.join(home, '.config/microsoft-edge'))) return 'edge';
-    if (fs.existsSync(path.join(home, '.mozilla/firefox'))) return 'firefox';
+    if (fs.existsSync(path.join(home, '.config/opera'))) return 'opera';
+    if (fs.existsSync(path.join(home, '.config/vivaldi'))) return 'vivaldi';
+    if (fs.existsSync(path.join(home, '.config/naver-whale'))) return 'whale';
   }
   return null;
 }
@@ -109,9 +186,15 @@ export function detectDefaultBrowser() {
 /** Get media info via --dump-single-json. Returns parsed JSON object. */
 export async function getMediaInfo(url, { cookies, cookiesBrowser } = {}) {
   await resolveYtDlp();
+  const resolvedBrowser = cookiesBrowser && !_failedCookieBrowsers.has(cookiesBrowser)
+    ? resolveCookiesBrowserArg(cookiesBrowser)
+    : null;
+  const effectiveBrowser = resolvedBrowser && !_failedCookieBrowsers.has(resolvedBrowser)
+    ? resolvedBrowser
+    : null;
   const args = ['--dump-single-json', '--no-playlist'];
 
-  if (cookiesBrowser) args.push('--cookies-from-browser', cookiesBrowser);
+  if (effectiveBrowser) args.push('--cookies-from-browser', effectiveBrowser);
   if (cookies) args.push('--cookies', cookies);
 
   args.push(url);
@@ -119,7 +202,9 @@ export async function getMediaInfo(url, { cookies, cookiesBrowser } = {}) {
     const { stdout } = await runYtDlp(args);
     return JSON.parse(stdout);
   } catch (err) {
-    if (cookiesBrowser && (err.message.includes('cookie') || err.message.includes('database'))) {
+    if (effectiveBrowser && isBrowserCookieError(`${err.message}\n${err.stderr || ''}`)) {
+      _failedCookieBrowsers.add(cookiesBrowser);
+      _failedCookieBrowsers.add(effectiveBrowser);
       const fallbackArgs = ['--dump-single-json', '--no-playlist'];
       if (cookies) fallbackArgs.push('--cookies', cookies);
       fallbackArgs.push(url);
@@ -131,10 +216,18 @@ export async function getMediaInfo(url, { cookies, cookiesBrowser } = {}) {
 }
 
 export async function downloadWithYtDlp(opts) {
+  const resolvedBrowser = opts.cookiesBrowser && !_failedCookieBrowsers.has(opts.cookiesBrowser)
+    ? resolveCookiesBrowserArg(opts.cookiesBrowser)
+    : null;
+  const effectiveBrowser = resolvedBrowser && !_failedCookieBrowsers.has(resolvedBrowser)
+    ? resolvedBrowser
+    : null;
   try {
-    return await executeYtDlp(opts);
+    return await executeYtDlp({ ...opts, cookiesBrowser: effectiveBrowser });
   } catch (err) {
-    if (opts.cookiesBrowser && (err.message.includes('cookie') || err.message.includes('database'))) {
+    if (effectiveBrowser && isBrowserCookieError(`${err.message}\n${err.stderr || ''}`)) {
+      _failedCookieBrowsers.add(opts.cookiesBrowser);
+      _failedCookieBrowsers.add(effectiveBrowser);
       return await executeYtDlp({ ...opts, cookiesBrowser: null });
     }
     throw err;
@@ -154,7 +247,8 @@ async function executeYtDlp(opts) {
   args.push('--ffmpeg-location', path.dirname(ffmpegPath));
 
   // Cookies
-  if (cookiesBrowser) args.push('--cookies-from-browser', cookiesBrowser);
+  const resolvedBrowser = resolveCookiesBrowserArg(cookiesBrowser);
+  if (resolvedBrowser) args.push('--cookies-from-browser', resolvedBrowser);
   if (cookies) args.push('--cookies', cookies);
 
   // Format & quality selection
@@ -240,7 +334,9 @@ async function executeYtDlp(opts) {
         const errLine = stderrBuf.trim().split('\n')
           .filter((l) => l.startsWith('ERROR:'))
           .pop() || stderrBuf.trim().split('\n').pop() || `yt-dlp exited with code ${code}`;
-        reject(new Error(errLine));
+        const err = new Error(errLine);
+        err.stderr = stderrBuf;
+        reject(err);
       }
     });
   });
