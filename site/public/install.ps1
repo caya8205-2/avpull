@@ -1,4 +1,4 @@
-﻿param(
+param(
   [switch]$Uninstall,
   [string]$Version = "latest",
   [string]$RepoOwner = "caya8205-2",
@@ -24,7 +24,7 @@ function AddToPath {
     [Environment]::SetEnvironmentVariable('PATH', "$AppDir;$current", 'User')
     Checkmark "Added to PATH (user-level)"
   } else {
-    Write-Host "  ✓ PATH already contains avpull" -ForegroundColor Cyan
+    Write-Host "  >> PATH already contains avpull" -ForegroundColor Cyan
   }
 }
 
@@ -106,10 +106,10 @@ function DoUninstall {
   Checkmark "avpull uninstalled"
 }
 
-# ── Uninstall flow ────────────────────────────────────────
+# -- Uninstall flow ----------------------------------------
 if ($Uninstall) { DoUninstall; return }
 
-# ── Already installed? ────────────────────────────────────
+# -- Already installed? ------------------------------------
 if (Test-Path $BinPath) {
   Write-Host "avpull is already installed." -ForegroundColor Yellow
   Write-Host "  [U]ninstall   - remove avpull"
@@ -120,7 +120,7 @@ if (Test-Path $BinPath) {
   if ($key -ne 'R') { Write-Host "Cancelled." -ForegroundColor Gray; return }
 }
 
-# ── Install flow ──────────────────────────────────────────
+# -- Install flow ------------------------------------------
 if (-not (Test-Path $AppDir)) { New-Item -ItemType Directory -Path $AppDir -Force | Out-Null }
 
 $scriptPath = if ($MyInvocation.MyCommand.Path) { Split-Path $MyInvocation.MyCommand.Path -Parent } else { $null }
